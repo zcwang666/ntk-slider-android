@@ -25,6 +25,27 @@ class TelemetryParserTest {
         0xAA.toByte(),
     )
 
+    /** 构造单字节状态上报帧（第 5 字节为状态值，第 6 字节故意放非零噪声检验不会误按 16 位解析）。 */
+    private fun rxByte(opcode: Int, value: Int, pad: Int = 0x55): ByteArray = byteArrayOf(
+        0xA5.toByte(),
+        0x5A,
+        0x05,
+        opcode.toByte(),
+        (value and 0xFF).toByte(),
+        pad.toByte(),
+        0xAA.toByte(),
+    )
+
+    /** 构造 6 字节短帧（帧尾 0xAA 紧跟在状态字节后）。 */
+    private fun rxByte6(opcode: Int, value: Int): ByteArray = byteArrayOf(
+        0xA5.toByte(),
+        0x5A,
+        0x04,
+        opcode.toByte(),
+        (value and 0xFF).toByte(),
+        0xAA.toByte(),
+    )
+
     @Test
     fun `电量以厘伏上报并换算为伏特`() {
         val update = TelemetryParser.parse(rx(0xC5, 1240))
@@ -59,6 +80,18 @@ class TelemetryParserTest {
         val update = TelemetryParser.parse(rx(0xC6, 1230))!!
         assertEquals(12, update.remainingMinutes)
         assertEquals(30, update.remainingSeconds)
+    }
+
+    @Test
+    fun `剩余时间秒位非法时被丢弃`() {
+        assertNull(TelemetryParser.parse(rx(0xC6, 199)))
+        assertNull(TelemetryParser.parse(rx(0xC6, 1260)))
+    }
+
+    @Test
+    fun `回显的六字节下行帧不会被误当十六位遥测解析`() {
+        val echoedDownlink = byteArrayOf(0xA5.toByte(), 0x5A, 0x04, 0xC0.toByte(), 0xB6.toByte(), 0xAA.toByte())
+        assertNull(TelemetryParser.parse(echoedDownlink))
     }
 
     @Test
@@ -107,28 +140,43 @@ class TelemetryParserTest {
 
     @Test
     fun `方向上报的两个命令字`() {
-        assertTrue(TelemetryParser.parse(rx(0xE5, 1))!!.directionForward!!)
-        assertFalse(TelemetryParser.parse(rx(0xE6, 1))!!.directionForward!!)
+        assertTrue(TelemetryParser.parse(rxByte(0xE5, 1))!!.directionForward!!)
+        assertFalse(TelemetryParser.parse(rxByte(0xE6, 1))!!.directionForward!!)
+        assertNull(TelemetryParser.parse(rxByte(0xE5, 0)))
+        assertNull(TelemetryParser.parse(rxByte(0xE6, 0)))
     }
 
     @Test
-    fun `布尔状态按非零判定`() {
-        assertTrue(TelemetryParser.parse(rx(0xF1, 1))!!.playing!!)
-        assertFalse(TelemetryParser.parse(rx(0xF1, 0))!!.playing!!)
-        assertTrue(TelemetryParser.parse(rx(0xE9, 1))!!.keyLocked!!)
-        assertTrue(TelemetryParser.parse(rx(0xEC, 1))!!.sleeping!!)
+    fun `单字节布尔状态仅读第5字节不受后续非零字节干扰`() {
+        assertTrue(TelemetryParser.parse(rxByte(0xF1, 1, pad = 0x00))!!.playing!!)
+        assertFalse(TelemetryParser.parse(rxByte(0xF1, 0, pad = 0x55))!!.playing!!)
+        assertFalse(TelemetryParser.parse(rxByte6(0xF1, 0))!!.playing!!)
+        assertTrue(TelemetryParser.parse(rxByte(0xE9, 1))!!.keyLocked!!)
+        assertFalse(TelemetryParser.parse(rxByte(0xE9, 0, pad = 0xAA))!!.keyLocked!!)
+        assertTrue(TelemetryParser.parse(rxByte(0xEC, 1))!!.sleeping!!)
+        assertTrue(TelemetryParser.parse(rxByte(0xC9, 1))!!.setupActive!!)
+        assertFalse(TelemetryParser.parse(rxByte(0xC9, 0, pad = 0xFF))!!.setupActive!!)
+        assertTrue(TelemetryParser.parse(rxByte(0xEA, 1))!!.endBackOn!!)
+        assertFalse(TelemetryParser.parse(rxByte(0xEA, 0, pad = 0x55))!!.endBackOn!!)
+        assertTrue(TelemetryParser.parse(rxByte(0xEB, 1))!!.powerSaveOn!!)
+        assertFalse(TelemetryParser.parse(rxByte(0xEB, 0, pad = 0x55))!!.powerSaveOn!!)
+        assertFalse(TelemetryParser.parse(rxByte(0xF2, 0, pad = 0x55))!!.setupLocked!!)
+        assertFalse(TelemetryParser.parse(rxByte(0xF4, 0, pad = 0x55))!!.timerOn!!)
     }
 
     @Test
-    fun `语言与首次运行标志`() {
-        assertEquals(SliderLanguage.CHINESE, TelemetryParser.parse(rx(0xF7, 1))!!.language)
-        assertEquals(SliderLanguage.ENGLISH, TelemetryParser.parse(rx(0xF7, 2))!!.language)
-        assertTrue(TelemetryParser.parse(rx(0xF8, 1))!!.firstRun!!)
+    fun `语言、位置记忆与首次运行标志按单字节解析`() {
+        assertEquals(SliderLanguage.CHINESE, TelemetryParser.parse(rxByte(0xF7, 1))!!.language)
+        assertEquals(SliderLanguage.ENGLISH, TelemetryParser.parse(rxByte(0xF7, 2))!!.language)
+        assertEquals(1, TelemetryParser.parse(rxByte(0xF9, 1))!!.memoryPosition)
+        assertEquals(2, TelemetryParser.parse(rxByte(0xF9, 2))!!.memoryPosition)
+        assertTrue(TelemetryParser.parse(rxByte(0xF8, 1))!!.firstRun!!)
     }
 
     @Test
     fun `设备可主动要求打开设置页`() {
-        assertTrue(TelemetryParser.parse(rx(0xF5, 1))!!.requestOpenSetup)
+        assertTrue(TelemetryParser.parse(rxByte(0xF5, 1))!!.requestOpenSetup)
+        assertFalse(TelemetryParser.parse(rxByte(0xF5, 0, pad = 0x55))!!.requestOpenSetup)
     }
 
     @Test
@@ -208,5 +256,12 @@ class SliderStateTest {
         assertEquals(expected, RailLength.entries.map { it.millimeters })
         assertEquals(RailLength.L1250, RailLength.byMillimeters(1250))
         assertNull(RailLength.byMillimeters(999))
+    }
+
+    @Test
+    fun `轨道型号标定标签按官方大于二十用P否则用S`() {
+        assertEquals("P32", SliderState.EMPTY.reduce(TelemetryUpdate(railModel = 32)).railModelLabel)
+        assertEquals("S16", SliderState.EMPTY.reduce(TelemetryUpdate(railModel = 16)).railModelLabel)
+        assertEquals("--", SliderState.EMPTY.railModelLabel)
     }
 }

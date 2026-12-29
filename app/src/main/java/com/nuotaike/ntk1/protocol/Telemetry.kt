@@ -58,8 +58,8 @@ data class TelemetryUpdate(
     val firmwareVersion: Int? = null,
     val directionForward: Boolean? = null,
     val keyLocked: Boolean? = null,
-    val systemOn: Boolean? = null,
-    val batteryIndicatorOn: Boolean? = null,
+    val endBackOn: Boolean? = null,
+    val powerSaveOn: Boolean? = null,
     val sleeping: Boolean? = null,
     val playing: Boolean? = null,
     val setupLocked: Boolean? = null,
@@ -116,8 +116,55 @@ object TelemetryParser {
         if (frame.size < 6) return null
         if (FrameCodec.u(frame[0]) != FrameCodec.HEADER_0) return null
         if (FrameCodec.u(frame[1]) != FrameCodec.HEADER_1) return null
+        if (FrameCodec.u(frame[frame.lastIndex]) != FrameCodec.TAIL) return null
 
         val op = FrameCodec.telemetryOpcode(frame)
+
+        // 单字节状态上报：官方 app-service.js 仅读取 frame[4]（substring(n+8, n+10)）
+        val byteResult = when (op) {
+            OP_SETUP_ACTIVE,
+            OP_DIR_FORWARD,
+            OP_DIR_BACKWARD,
+            OP_KEY_LOCK,
+            OP_SYSTEM_POWER,
+            OP_BATTERY_INDICATOR,
+            OP_SLEEP,
+            OP_PLAYING,
+            OP_SETUP_LOCKED,
+            OP_TIMER_ON,
+            OP_OPEN_SETUP,
+            OP_LANGUAGE,
+            OP_FIRST_RUN,
+            OP_MEMORY_POSITION,
+            -> {
+                val b = FrameCodec.telemetryByte(frame)
+                return when (op) {
+                    OP_SETUP_ACTIVE -> TelemetryUpdate(setupActive = b != 0)
+                    OP_DIR_FORWARD -> if (b == 1) TelemetryUpdate(directionForward = true) else null
+                    OP_DIR_BACKWARD -> if (b == 1) TelemetryUpdate(directionForward = false) else null
+                    OP_KEY_LOCK -> TelemetryUpdate(keyLocked = b != 0)
+                    OP_SYSTEM_POWER -> TelemetryUpdate(endBackOn = b != 0)
+                    OP_BATTERY_INDICATOR -> TelemetryUpdate(powerSaveOn = b != 0)
+                    OP_SLEEP -> TelemetryUpdate(sleeping = b != 0)
+                    OP_PLAYING -> TelemetryUpdate(playing = b != 0)
+                    OP_SETUP_LOCKED -> TelemetryUpdate(setupLocked = b != 0)
+                    OP_TIMER_ON -> TelemetryUpdate(timerOn = b != 0)
+                    // 设备主动要求 App 打开设置页
+                    OP_OPEN_SETUP -> TelemetryUpdate(requestOpenSetup = b != 0)
+                    OP_LANGUAGE -> SliderLanguage.fromCode(b)?.let { TelemetryUpdate(language = it) }
+                    OP_FIRST_RUN -> TelemetryUpdate(firstRun = b != 0)
+                    OP_MEMORY_POSITION -> b.takeIf { it in 0..2 }
+                        ?.let { TelemetryUpdate(memoryPosition = it) }
+                    else -> null
+                }
+            }
+            else -> Unit
+        }
+        @Suppress("UNUSED_EXPRESSION")
+        byteResult
+
+        // 16 位大端数值上报：至少需要 7 字节（避免将回显的 6 字节下行帧尾 0xAA 误当数据低字节）
+        if (frame.size < 7) return null
         val v = FrameCodec.telemetryValue(frame)
 
         return when (op) {
@@ -136,8 +183,8 @@ object TelemetryParser {
             OP_BATTERY -> (v / 100.0).takeIf { it in 2.0..30.0 }
                 ?.let { TelemetryUpdate(batteryVolts = it) }
 
-            // 剩余时间打包为 分*100 + 秒
-            OP_REMAINING -> v.takeIf { it in 0..(99 * 100 + 59) }?.let {
+            // 剩余时间打包为 分*100 + 秒（秒位必须 < 60）
+            OP_REMAINING -> v.takeIf { it in 0..(99 * 100 + 59) && (it % 100) < 60 }?.let {
                 TelemetryUpdate(remainingMinutes = it / 100, remainingSeconds = it % 100)
             }
 
@@ -146,8 +193,6 @@ object TelemetryParser {
 
             OP_RAIL_MODEL -> v.takeIf { it in 0..9_999 }
                 ?.let { TelemetryUpdate(railModel = it) }
-
-            OP_SETUP_ACTIVE -> TelemetryUpdate(setupActive = v != 0)
 
             OP_PHOTO_TARGET -> v.takeIf { it in 0..99_999 }
                 ?.let { TelemetryUpdate(photoTarget = it) }
@@ -173,24 +218,6 @@ object TelemetryParser {
                 ?.let { TelemetryUpdate(stabilizationSeconds = it) }
 
             OP_FIRMWARE -> v.takeIf { it in 0..99 }?.let { TelemetryUpdate(firmwareVersion = it) }
-
-            OP_DIR_FORWARD -> TelemetryUpdate(directionForward = v != 0)
-            OP_DIR_BACKWARD -> TelemetryUpdate(directionForward = v == 0)
-
-            OP_KEY_LOCK -> TelemetryUpdate(keyLocked = v != 0)
-            OP_SYSTEM_POWER -> TelemetryUpdate(systemOn = v != 0)
-            OP_BATTERY_INDICATOR -> TelemetryUpdate(batteryIndicatorOn = v != 0)
-            OP_SLEEP -> TelemetryUpdate(sleeping = v != 0)
-            OP_PLAYING -> TelemetryUpdate(playing = v != 0)
-            OP_SETUP_LOCKED -> TelemetryUpdate(setupLocked = v != 0)
-            OP_TIMER_ON -> TelemetryUpdate(timerOn = v != 0)
-
-            // 设备主动要求 App 打开设置页
-            OP_OPEN_SETUP -> TelemetryUpdate(requestOpenSetup = v != 0)
-
-            OP_LANGUAGE -> SliderLanguage.fromCode(v)?.let { TelemetryUpdate(language = it) }
-            OP_FIRST_RUN -> TelemetryUpdate(firstRun = v != 0)
-            OP_MEMORY_POSITION -> v.takeIf { it in 0..2 }?.let { TelemetryUpdate(memoryPosition = it) }
 
             else -> null
         }

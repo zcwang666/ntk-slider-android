@@ -254,36 +254,6 @@ fun PressReleaseButton(
     )
 }
 
-/** 圆形主控按钮（启动 / 停止）。 */@Composable
-fun PrimaryCircleButton(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    color: Color = MaterialTheme.colorScheme.primary,
-    content: @Composable BoxScope.() -> Unit,
-) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(
-            modifier = modifier
-                .size(104.dp)
-                .clip(RoundedCornerShape(52.dp))
-                .background(if (enabled) color else color.copy(alpha = 0.35f))
-                .pointerInput(enabled) {
-                    if (enabled) detectTapGestures(onTap = { onClick() })
-                },
-            contentAlignment = Alignment.Center,
-            content = content,
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
 /** 通用文字按钮块（带边框，热区 ≥ 48dp）。 */
 @Composable
 fun ActionTile(
@@ -306,6 +276,7 @@ fun ActionTile(
         !enabled -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
         else -> Color.Transparent
     }
+    val currentOnClick by rememberUpdatedState(onClick)
     Box(
         modifier = modifier
             .height(height)
@@ -313,7 +284,7 @@ fun ActionTile(
             .background(bg)
             .border(1.5.dp, borderColor, RoundedCornerShape(14.dp))
             .pointerInput(enabled) {
-                if (enabled) detectTapGestures(onTap = { onClick() })
+                if (enabled) detectTapGestures(onTap = { currentOnClick() })
             },
         contentAlignment = Alignment.Center,
     ) {

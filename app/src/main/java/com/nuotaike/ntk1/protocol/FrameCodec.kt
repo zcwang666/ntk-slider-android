@@ -86,6 +86,10 @@ object FrameCodec {
     fun telemetryOpcode(frame: ByteArray): Int =
         if (frame.size > 3) u(frame[3]) else -1
 
+    /** 上行 8 位单字节状态值（第 5 字节，对应官方 substring(n+8, n+10)）。 */
+    fun telemetryByte(frame: ByteArray): Int =
+        if (frame.size > 4) u(frame[4]) else 0
+
     /** 上行帧的 16 位大端数据（第 5、6 字节）。 */
     fun telemetryValue(frame: ByteArray): Int =
         if (frame.size > 5) (u(frame[4]) shl 8) or u(frame[5]) else 0

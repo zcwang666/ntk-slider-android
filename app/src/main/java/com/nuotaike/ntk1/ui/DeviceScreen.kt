@@ -21,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -70,6 +71,7 @@ fun DeviceScreen(
     onSendRaw: (String) -> Boolean,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    connectedAddress: String? = null,
 ) {
     val timeFormat = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
@@ -134,7 +136,7 @@ fun DeviceScreen(
                 Spacer(Modifier.height(6.dp))
                 InfoRow(label = "固件版本", value = state.firmwareLabel)
                 Spacer(Modifier.height(6.dp))
-                InfoRow(label = "轨道型号标定", value = state.railModel?.toString() ?: "--")
+                InfoRow(label = "轨道型号标定", value = state.railModelLabel)
                 Spacer(Modifier.height(6.dp))
                 InfoRow(
                     label = "设备语言",
@@ -210,13 +212,15 @@ fun DeviceScreen(
                 )
             } else {
                 devices.forEach { device ->
-                    DeviceRow(
-                        device = device,
-                        connected = connection.isUsable && connectedName == device.name,
-                        enabled = !connection.isUsable,
-                        onConnect = { onConnect(device.address) },
-                    )
-                    Spacer(Modifier.height(8.dp))
+                    key(device.address) {
+                        DeviceRow(
+                            device = device,
+                            connected = connection.isUsable && connectedAddress == device.address,
+                            enabled = !connection.isUsable,
+                            onConnect = { onConnect(device.address) },
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
                 }
             }
         }

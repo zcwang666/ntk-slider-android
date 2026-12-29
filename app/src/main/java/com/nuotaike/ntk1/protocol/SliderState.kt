@@ -33,14 +33,19 @@ data class SliderState(
     val batteryVolts: Double? = null,
     val railModel: Int? = null,
     val keyLocked: Boolean = false,
-    val systemOn: Boolean = true,
-    val batteryIndicatorOn: Boolean = false,
+    val endBackOn: Boolean = false,
+    val powerSaveOn: Boolean = false,
     val sleeping: Boolean = false,
     val memoryPosition: Int = 0,
     val language: SliderLanguage = SliderLanguage.CHINESE,
+    val setupActive: Boolean = false,
     val setupLocked: Boolean = false,
     val updatedAt: Long = 0L,
 ) {
+    /** 轨道型号/齿比标签：原厂 >20 显示 Pxx，<=20 显示 Sxx。 */
+    val railModelLabel: String
+        get() = railModel?.let { (if (it > 20) "P" else "S") + it } ?: "--"
+
     /** 固件版本：设备只区分"3.0"及其以前。 */
     val firmwareLabel: String
         get() = when {
@@ -105,11 +110,12 @@ data class SliderState(
         batteryVolts = update.batteryVolts ?: batteryVolts,
         railModel = update.railModel ?: railModel,
         keyLocked = update.keyLocked ?: keyLocked,
-        systemOn = update.systemOn ?: systemOn,
-        batteryIndicatorOn = update.batteryIndicatorOn ?: batteryIndicatorOn,
+        endBackOn = update.endBackOn ?: endBackOn,
+        powerSaveOn = update.powerSaveOn ?: powerSaveOn,
         sleeping = update.sleeping ?: sleeping,
         memoryPosition = update.memoryPosition ?: memoryPosition,
         language = update.language ?: language,
+        setupActive = update.setupActive ?: setupActive,
         setupLocked = update.setupLocked ?: setupLocked,
         updatedAt = System.currentTimeMillis(),
     )

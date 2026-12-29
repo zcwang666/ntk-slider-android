@@ -60,21 +60,21 @@ enum class SliderCommand(
     PHOTO_PRESET_B2(0xD4, 0xB6, "张数预置 B2"),
     PHOTO_PRESET_B3(0xD6, 0xB6, "张数预置 B3"),
 
-    // ---------- 轨道型号预置 ----------
-    MODEL_PRESET_A1(0x01, 0xB6, "型号预置 A1"),
-    MODEL_PRESET_A2(0xA4, 0xB6, "型号预置 A2"),
-    MODEL_PRESET_A3(0x03, 0xB6, "型号预置 A3"),
-    MODEL_PRESET_B1(0x02, 0xB6, "型号预置 B1"),
-    MODEL_PRESET_B2(0xA5, 0xB6, "型号预置 B2"),
-    MODEL_PRESET_B3(0x04, 0xB6, "型号预置 B3"),
+    // ---------- 行程微调（原官方 l_11..l_13 / l01..l03，对应 val_l 毫米数）----------
+    LENGTH_INC_1(0x01, 0xB6, "行程 +1"),
+    LENGTH_INC_10(0xA4, 0xB6, "行程 +10"),
+    LENGTH_INC_100(0x03, 0xB6, "行程 +100"),
+    LENGTH_DEC_1(0x02, 0xB6, "行程 -1"),
+    LENGTH_DEC_10(0xA5, 0xB6, "行程 -10"),
+    LENGTH_DEC_100(0x04, 0xB6, "行程 -100"),
 
-    // ---------- 行程预置 ----------
-    LENGTH_PRESET_A1(0xAB, 0xB8, "行程预置 A1"),
-    LENGTH_PRESET_A2(0x05, 0xB8, "行程预置 A2"),
-    LENGTH_PRESET_A3(0x07, 0xB8, "行程预置 A3"),
-    LENGTH_PRESET_B1(0xAC, 0xB8, "行程预置 B1"),
-    LENGTH_PRESET_B2(0x06, 0xB8, "行程预置 B2"),
-    LENGTH_PRESET_B3(0x08, 0xB8, "行程预置 B3"),
+    // ---------- 轨道型号/齿比周长微调（原官方 ld11..ld13 / ld01..ld03，对应 val_ld）----------
+    MODEL_DEC_1(0xAB, 0xB8, "型号/齿比 -1"),
+    MODEL_DEC_10(0x05, 0xB8, "型号/齿比 -10"),
+    MODEL_DEC_100(0x07, 0xB8, "型号/齿比 -100"),
+    MODEL_INC_1(0xAC, 0xB8, "型号/齿比 +1"),
+    MODEL_INC_10(0x06, 0xB8, "型号/齿比 +10"),
+    MODEL_INC_100(0x08, 0xB8, "型号/齿比 +100"),
 
     // ---------- 行程档位（12 档，见 RailLength）----------
     LENGTH_1(0x11, 0xB8, "行程 1"),
@@ -96,7 +96,7 @@ enum class SliderCommand(
     // 进模式后用持续的 CB/CC（左）与 C9/CA（右）按住走、松手停，
     // 而不是普通模式下的 B4B8 / B6BAAA。
     FINE_TUNE_ENTER(0xD8, 0xB6, "进入微调模式"),
-    FINE_TUNE_TAP(0xD9, 0xB6, "微调短按"),
+    FINE_TUNE_MARK(0xD9, 0xB6, "标定打点/切换端点"),
     FINE_TUNE_EXIT(0xDC, 0xBA, "退出微调模式"),
     MOVE_LEFT_HOLD(0xCB, 0xB6, "按住左移"),
     MOVE_LEFT_RELEASE(0xCC, 0xB6, "松开左移"),
@@ -109,12 +109,12 @@ enum class SliderCommand(
     PAIRING_MODE(0x23, 0xB8, "进入配对"),
     CLEAR_PAIRING(0x24, 0xB8, "清除配对"),
     LANGUAGE_TOGGLE(0xEC, 0xB8, "中英文切换"),
-    BATTERY_INDICATOR_OFF(0xA7, 0xB6, "电量指示 关"),
-    BATTERY_INDICATOR_ON(0xC5, 0xB6, "电量指示 开"),
-    SYSTEM_POWER_OFF(0xA6, 0xB6, "系统电源 关"),
-    SYSTEM_POWER_ON(0xC6, 0xB6, "系统电源 开"),
+    POWER_SAVE_ON(0xA7, 0xB6, "省电模式 开"),
+    POWER_SAVE_OFF(0xC5, 0xB6, "省电模式 关"),
+    END_BACK_ON(0xA6, 0xB6, "末端回位/齿轮 开"),
+    END_BACK_OFF(0xC6, 0xB6, "末端回位/齿轮 关"),
     KEY_LOCK(0xB7, 0xBA, "键锁"),
-    SETUP_CONFIRM(0x22, 0xBA, "设置确认"),
+    HOME_CALIBRATE(0x22, 0xBA, "中点/限位校准 ←M→"),
     POWER_OFF(0xD0, 0xB6, "关机"),
     ;
 
@@ -139,19 +139,24 @@ enum class SliderCommand(
  * 注意：官方设置页按"轨道型号"把档位分成两组显示，但 12 条指令本身固定不变
  * —— 档位与毫米的对应关系由固件决定，App 只做展示。
  */
-enum class RailLength(val index: Int, val millimeters: Int, val command: SliderCommand) {
-    L120(1, 120, SliderCommand.LENGTH_1),
-    L220(2, 220, SliderCommand.LENGTH_2),
-    L320(3, 320, SliderCommand.LENGTH_3),
-    L350(4, 350, SliderCommand.LENGTH_4),
-    L550(5, 550, SliderCommand.LENGTH_5),
-    L750(6, 750, SliderCommand.LENGTH_6),
-    L950(7, 950, SliderCommand.LENGTH_7),
-    L1250(8, 1250, SliderCommand.LENGTH_8),
-    L370(9, 370, SliderCommand.LENGTH_9),
-    L570(10, 570, SliderCommand.LENGTH_10),
-    L770(11, 770, SliderCommand.LENGTH_11),
-    L970(12, 970, SliderCommand.LENGTH_12),
+enum class RailLength(
+    val index: Int,
+    val millimeters: Int,
+    val modelLabel: String,
+    val command: SliderCommand,
+) {
+    L120(1, 120, "A-30cm", SliderCommand.LENGTH_1),
+    L220(2, 220, "A-40cm", SliderCommand.LENGTH_2),
+    L320(3, 320, "A-50cm", SliderCommand.LENGTH_3),
+    L350(4, 350, "A-60cm", SliderCommand.LENGTH_4),
+    L550(5, 550, "A-80cm", SliderCommand.LENGTH_5),
+    L750(6, 750, "A-100cm", SliderCommand.LENGTH_6),
+    L950(7, 950, "A-120cm", SliderCommand.LENGTH_7),
+    L1250(8, 1250, "A-150cm", SliderCommand.LENGTH_8),
+    L370(9, 370, "B-60cm", SliderCommand.LENGTH_9),
+    L570(10, 570, "B-80cm", SliderCommand.LENGTH_10),
+    L770(11, 770, "B-100cm", SliderCommand.LENGTH_11),
+    L970(12, 970, "B-120cm", SliderCommand.LENGTH_12),
     ;
 
     companion object {

@@ -298,18 +298,6 @@ private fun PositionCard(state: SliderState) {
             )
         }
 
-        if (fineTune) {
-            Spacer(Modifier.height(10.dp))
-            ActionTile(
-                text = "记录端点",
-                onClick = onMarkFineTunePoint,
-                modifier = Modifier.fillMaxWidth(),
-                enabled = enabled,
-                accent = WarningAmber,
-                height = 44.dp,
-            )
-        }
-
         Spacer(Modifier.height(14.dp))
 
         Row(
@@ -619,18 +607,6 @@ private fun TimerCard(
 
     SectionCard(title = "定时器", subtitle = "TIMER") {
         RepeatToggle(state = state, enabled = enabled, onToggleRepeat = onToggleRepeat)
-
-        if (fineTune) {
-            Spacer(Modifier.height(10.dp))
-            ActionTile(
-                text = "记录端点",
-                onClick = onMarkFineTunePoint,
-                modifier = Modifier.fillMaxWidth(),
-                enabled = enabled,
-                accent = WarningAmber,
-                height = 44.dp,
-            )
-        }
 
         Spacer(Modifier.height(14.dp))
 

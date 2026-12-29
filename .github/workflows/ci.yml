@@ -23,6 +23,11 @@ jobs:
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
+      - name: Print failed test details
+        if: failure()
+        run: |
+          grep -rn -A 25 'failure message=' app/build/test-results/testDebugUnitTest/ || true
+
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug --stacktrace
 

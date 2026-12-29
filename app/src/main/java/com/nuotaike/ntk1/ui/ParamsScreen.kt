@@ -16,12 +16,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -155,8 +159,7 @@ private fun ParamsMenu(
         MenuRow(
             title = "行程与型号",
             subtitle = "TRAVEL / MODEL",
-            summary = "行程 ${state.travelMm?.let { "$it mm" } ?: "未知"} · 型号标定 " +
-                (state.railModel?.toString() ?: "--"),
+            summary = "行程 ${state.travelMm?.let { "$it mm" } ?: "未知"} · 型号标定 ${state.railModelLabel}",
             onClick = { onOpen(ParamsPage.TRAVEL) },
         )
 
@@ -297,10 +300,42 @@ private fun MotionSection(
         )
     }
 
+    SectionCard(title = "定时器预置", subtitle = "TIMER · 设置态实时回显") {
+        InfoRow(label = "设备当前定时", value = state.timerLabel, valueColor = LiveCyan)
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = "进入设置页已向固件发送 E6B9 切入设置态，此处按 ± 可实时接收 C4/C6 回传。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(12.dp))
+        PresetRow(
+            labels = listOf("时 +", "分 +", "秒 +"),
+            commands = listOf(
+                SliderCommand.TIMER_PRESET_A3,
+                SliderCommand.TIMER_PRESET_A2,
+                SliderCommand.TIMER_PRESET_A1,
+            ),
+            enabled = enabled,
+            onCommand = onCommand,
+        )
+        Spacer(Modifier.height(8.dp))
+        PresetRow(
+            labels = listOf("时 −", "分 −", "秒 −"),
+            commands = listOf(
+                SliderCommand.TIMER_PRESET_B3,
+                SliderCommand.TIMER_PRESET_B2,
+                SliderCommand.TIMER_PRESET_B1,
+            ),
+            enabled = enabled,
+            onCommand = onCommand,
+        )
+    }
+
     SectionCard(title = "速度", subtitle = "SPEED") {
         Row(verticalAlignment = Alignment.Bottom) {
             Text(
-                text = state.speedPercent?.toString() ?: "--",
+                text = state.speedLabel,
                 style = MaterialTheme.typography.displayMedium,
                 color = WarningAmber,
             )
@@ -319,9 +354,8 @@ private fun MotionSection(
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            text = "⚠ 速度目前只能读取，不能远程调节。官方小程序的 78 条指令里没有任何一条" +
-                "是设置速度的，速度由控制器本体决定。要做成可拖动滑块，需要固件新增一条" +
-                "「设置速度」指令——这属于固件改动，App 侧接上只需很短时间。",
+            text = "速度可在首页视频模式下通过「速度 − / ＋」按 0.5% 步进调节；" +
+                "延时/定格/外触模式由固件锁定，仅支持读取。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -334,6 +368,8 @@ private fun TravelSection(
     enabled: Boolean,
     onCommand: (SliderCommand) -> Unit,
 ) {
+    var modelUnlocked by remember { mutableStateOf(false) }
+
     SectionCard(title = "行程档位", subtitle = "LENGTH") {
         Text(
             text = "共 12 档固定行程；当前读数 " +
@@ -348,48 +384,88 @@ private fun TravelSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 row.forEach { length ->
-                    ActionTile(
-                        text = "${length.millimeters}",
+                    RailLengthTile(
+                        length = length,
+                        selected = state.travelMm == length.millimeters,
+                        enabled = enabled,
                         onClick = { onCommand(length.command) },
                         modifier = Modifier.weight(1f),
-                        enabled = enabled,
-                        selected = state.travelMm == length.millimeters,
-                        height = 50.dp,
                     )
                 }
             }
             Spacer(Modifier.height(8.dp))
         }
-    }
-
-    SectionCard(title = "滑轨型号", subtitle = "MODEL") {
-        InfoRow(label = "设备上报型号标定值", value = state.railModel?.toString() ?: "--")
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
         Text(
-            text = "型号预置（A 组 / B 组各三档）",
+            text = "行程微调（±1 / ±10 / ±100 mm）",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(8.dp))
         PresetRow(
-            labels = listOf("A1", "A2", "A3"),
+            labels = listOf("+1", "+10", "+100"),
             commands = listOf(
-                SliderCommand.MODEL_PRESET_A1,
-                SliderCommand.MODEL_PRESET_A2,
-                SliderCommand.MODEL_PRESET_A3,
+                SliderCommand.LENGTH_INC_1,
+                SliderCommand.LENGTH_INC_10,
+                SliderCommand.LENGTH_INC_100,
             ),
             enabled = enabled,
             onCommand = onCommand,
         )
         Spacer(Modifier.height(8.dp))
         PresetRow(
-            labels = listOf("B1", "B2", "B3"),
+            labels = listOf("−1", "−10", "−100"),
             commands = listOf(
-                SliderCommand.MODEL_PRESET_B1,
-                SliderCommand.MODEL_PRESET_B2,
-                SliderCommand.MODEL_PRESET_B3,
+                SliderCommand.LENGTH_DEC_1,
+                SliderCommand.LENGTH_DEC_10,
+                SliderCommand.LENGTH_DEC_100,
             ),
             enabled = enabled,
+            onCommand = onCommand,
+        )
+    }
+
+    SectionCard(title = "滑轨型号", subtitle = "MODEL / CIRC") {
+        InfoRow(label = "设备上报型号标定值", value = state.railModelLabel)
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "解锁型号/齿比修改",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "误改齿比周长会导致行程不准，原厂默认锁定",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = WarningAmber,
+                )
+            }
+            Switch(checked = modelUnlocked, onCheckedChange = { modelUnlocked = it })
+        }
+        Spacer(Modifier.height(10.dp))
+        PresetRow(
+            labels = listOf("+1", "+10", "+100"),
+            commands = listOf(
+                SliderCommand.MODEL_INC_1,
+                SliderCommand.MODEL_INC_10,
+                SliderCommand.MODEL_INC_100,
+            ),
+            enabled = enabled && modelUnlocked,
+            onCommand = onCommand,
+        )
+        Spacer(Modifier.height(8.dp))
+        PresetRow(
+            labels = listOf("−1", "−10", "−100"),
+            commands = listOf(
+                SliderCommand.MODEL_DEC_1,
+                SliderCommand.MODEL_DEC_10,
+                SliderCommand.MODEL_DEC_100,
+            ),
+            enabled = enabled && modelUnlocked,
             onCommand = onCommand,
         )
     }
@@ -450,6 +526,9 @@ private fun MaintenanceSection(
     enabled: Boolean,
     onCommand: (SliderCommand) -> Unit,
 ) {
+    var confirmPowerOff by remember { mutableStateOf(false) }
+    var confirmClearPairing by remember { mutableStateOf(false) }
+
     SectionCard(title = "位置与电源", subtitle = "POWER") {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -460,20 +539,26 @@ private fun MaintenanceSection(
                 onClick = { onCommand(SliderCommand.MEMORY_POSITION_ON) },
                 modifier = Modifier.weight(1f),
                 enabled = enabled,
+                selected = state.memoryPosition == 1,
             )
             ActionTile(
-                text = if (state.systemOn) "系统待机" else "系统开机",
+                text = when {
+                    state.sleeping -> "休眠中"
+                    state.endBackOn -> "末端回位 开"
+                    else -> "末端回位 关"
+                },
                 onClick = {
                     onCommand(
-                        if (state.systemOn) {
-                            SliderCommand.SYSTEM_POWER_OFF
+                        if (state.endBackOn) {
+                            SliderCommand.END_BACK_OFF
                         } else {
-                            SliderCommand.SYSTEM_POWER_ON
+                            SliderCommand.END_BACK_ON
                         },
                     )
                 },
                 modifier = Modifier.weight(1f),
-                enabled = enabled,
+                enabled = enabled && !state.sleeping,
+                selected = state.endBackOn && !state.sleeping,
             )
         }
         Spacer(Modifier.height(8.dp))
@@ -490,25 +575,35 @@ private fun MaintenanceSection(
                 accent = WarningAmber,
             )
             ActionTile(
-                text = "电量指示",
+                text = if (state.powerSaveOn) "省电 开" else "省电 关",
                 onClick = {
                     onCommand(
-                        if (state.batteryIndicatorOn) {
-                            SliderCommand.BATTERY_INDICATOR_OFF
+                        if (state.powerSaveOn) {
+                            SliderCommand.POWER_SAVE_OFF
                         } else {
-                            SliderCommand.BATTERY_INDICATOR_ON
+                            SliderCommand.POWER_SAVE_ON
                         },
                     )
                 },
                 modifier = Modifier.weight(1f),
                 enabled = enabled,
-                selected = state.batteryIndicatorOn,
+                selected = state.powerSaveOn,
+                accent = SuccessGreen,
             )
         }
         Spacer(Modifier.height(8.dp))
         ActionTile(
+            text = if (state.setupActive) "校准中 ←M→（点击结束）" else "校准 ←M→",
+            onClick = { onCommand(SliderCommand.HOME_CALIBRATE) },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = enabled,
+            selected = state.setupActive,
+            accent = WarningAmber,
+        )
+        Spacer(Modifier.height(8.dp))
+        ActionTile(
             text = "关机",
-            onClick = { onCommand(SliderCommand.POWER_OFF) },
+            onClick = { confirmPowerOff = true },
             modifier = Modifier.fillMaxWidth(),
             enabled = enabled,
             accent = DangerRed,
@@ -529,7 +624,7 @@ private fun MaintenanceSection(
             )
             ActionTile(
                 text = "清除配对信息",
-                onClick = { onCommand(SliderCommand.CLEAR_PAIRING) },
+                onClick = { confirmClearPairing = true },
                 modifier = Modifier.weight(1f),
                 enabled = enabled,
                 accent = WarningAmber,
@@ -541,6 +636,86 @@ private fun MaintenanceSection(
             onClick = { onCommand(SliderCommand.GO_SETUP) },
             modifier = Modifier.fillMaxWidth(),
             enabled = enabled,
+        )
+    }
+
+    if (confirmPowerOff) {
+        AlertDialog(
+            onDismissRequest = { confirmPowerOff = false },
+            title = { Text("确认关闭滑轨电源？") },
+            text = { Text("发送关机指令后将断开蓝牙连接，并停止后台自动重连。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmPowerOff = false
+                        onCommand(SliderCommand.POWER_OFF)
+                    },
+                ) { Text("关机", color = DangerRed) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmPowerOff = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (confirmClearPairing) {
+        AlertDialog(
+            onDismissRequest = { confirmClearPairing = false },
+            title = { Text("确认清除配对信息？") },
+            text = { Text("清除后控制器需要重新与手机/遥控器配对。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmClearPairing = false
+                        onCommand(SliderCommand.CLEAR_PAIRING)
+                    },
+                ) { Text("清除", color = WarningAmber) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearPairing = false }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun RailLengthTile(
+    length: RailLength,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val currentOnClick by rememberUpdatedState(onClick)
+    val bg = when {
+        !enabled -> androidx.compose.ui.graphics.Color.Transparent
+        selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    Column(
+        modifier = modifier
+            .height(54.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .pointerInput(enabled) {
+                if (enabled) detectTapGestures(onTap = { currentOnClick() })
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = "${length.millimeters}",
+            style = MaterialTheme.typography.labelLarge,
+            color = when {
+                !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                selected -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.onSurface
+            },
+        )
+        Text(
+            text = length.modelLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

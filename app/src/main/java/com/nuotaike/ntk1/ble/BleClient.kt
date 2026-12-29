@@ -10,6 +10,7 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
@@ -38,7 +39,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * BLE 通信层。
@@ -74,10 +77,17 @@ class BleClient(
         /** 单条写入的等待上限。 */
         private const val WRITE_TIMEOUT_MS = 1_500L
 
+        /** 开启通知（写 CCCD）的等待上限。 */
+        private const val DESCRIPTOR_TIMEOUT_MS = 1_500L
+
+        /** 低延迟扫描自动超时，防止耗电与触发系统扫描限流。 */
+        private const val SCAN_TIMEOUT_MS = 15_000L
+
         private const val WRITE_RETRIES = 2
         private const val MAX_LOG_ENTRIES = 200
         private const val RECONNECT_BASE_MS = 1_000L
         private const val RECONNECT_MAX_MS = 30_000L
+        private const val MAX_RECONNECT_ATTEMPTS = 8
         private const val RX_BUFFER_LIMIT = 512
     }
 
@@ -93,26 +103,33 @@ class BleClient(
     private val _connectedName = MutableStateFlow<String?>(null)
     val connectedName: StateFlow<String?> = _connectedName.asStateFlow()
 
+    private val _connectedAddress = MutableStateFlow<String?>(null)
+    val connectedAddress: StateFlow<String?> = _connectedAddress.asStateFlow()
+
     private val _telemetry = MutableSharedFlow<TelemetryUpdate>(extraBufferCapacity = 128)
     val telemetry: SharedFlow<TelemetryUpdate> = _telemetry.asSharedFlow()
 
-    private val deviceByAddress = mutableMapOf<String, BluetoothDevice>()
+    private val deviceByAddress = ConcurrentHashMap<String, BluetoothDevice>()
+    private val rxLock = Any()
 
-    private var gatt: BluetoothGatt? = null
-    private var writeCharacteristic: BluetoothGattCharacteristic? = null
-    private var notifyCharacteristic: BluetoothGattCharacteristic? = null
+    @Volatile private var gatt: BluetoothGatt? = null
+    @Volatile private var writeCharacteristic: BluetoothGattCharacteristic? = null
+    @Volatile private var notifyCharacteristic: BluetoothGattCharacteristic? = null
 
     private var rxBuffer = ByteArray(0)
-    private var pendingWrite: CompletableDeferred<Boolean>? = null
+    @Volatile private var pendingWrite: CompletableDeferred<Boolean>? = null
+    @Volatile private var pendingDescriptorWrite: CompletableDeferred<Boolean>? = null
 
     private val txQueue = Channel<ByteArray>(Channel.UNLIMITED)
     private var txPump: Job? = null
+    private var setupJob: Job? = null
+    private var scanTimeoutJob: Job? = null
 
-    private var connectedAddress: String? = null
-    private var desiredConnection = false
-    private var reconnectAttempt = 0
+    @Volatile private var connectedAddressValue: String? = null
+    @Volatile private var desiredConnection = false
+    @Volatile private var reconnectAttempt = 0
     private var reconnectJob: Job? = null
-    private var scanning = false
+    @Volatile private var scanning = false
 
     /** 需要弹给用户看的提示（与仓库层的 messages 一起被界面收集）。 */
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
@@ -179,8 +196,9 @@ class BleClient(
             matchesTarget = DeviceFilter.matches(name),
         )
 
-        // 联调时把每个广播都打出来，便于确认滑轨到底用什么名字广播
-        Log.d(TAG, "SCAN ${device.address} rssi=${result.rssi} name=${name ?: "(无)"} 匹配=${entry.matchesTarget}")
+        if (entry.matchesTarget) {
+            Log.d(TAG, "SCAN ${device.address} rssi=${result.rssi} name=${name ?: "(无)"}")
+        }
 
         _devices.update { current ->
             val next = current.filterNot { it.address == entry.address } + entry
@@ -230,12 +248,22 @@ class BleClient(
             scanning = true
             _connectionState.value = ConnectionState.SCANNING
             log(LinkLog.Direction.INFO, "开始扫描滑轨…")
+            scanTimeoutJob?.cancel()
+            scanTimeoutJob = scope.launch {
+                delay(SCAN_TIMEOUT_MS)
+                if (scanning) {
+                    stopScan()
+                    log(LinkLog.Direction.INFO, "扫描超时已自动停止")
+                }
+            }
         } catch (t: Throwable) {
             log(LinkLog.Direction.ERROR, "启动扫描失败：${t.message}")
         }
     }
 
     fun stopScan() {
+        scanTimeoutJob?.cancel()
+        scanTimeoutJob = null
         if (!scanning) return
         scanning = false
         try {
@@ -267,20 +295,22 @@ class BleClient(
         closeGatt()
 
         desiredConnection = true
-        connectedAddress = address
+        connectedAddressValue = address
+        _connectedAddress.value = address
         _connectedName.value = try {
             DeviceFilter.displayName(device.name)
         } catch (t: SecurityException) {
             "NTK-1"
         }
         _connectionState.value = ConnectionState.CONNECTING
-        log(LinkLog.Direction.INFO, "正在连接 $_connectedName…")
+        log(LinkLog.Direction.INFO, "正在连接 ${_connectedName.value ?: address}…")
 
         gatt = try {
             device.connectGatt(appContext, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
         } catch (t: Throwable) {
             log(LinkLog.Direction.ERROR, "建立连接失败：${t.message}")
             _connectionState.value = ConnectionState.FAILED
+            _connectedAddress.value = null
             null
         }
     }
@@ -294,6 +324,7 @@ class BleClient(
         closeGatt()
         _connectionState.value = ConnectionState.IDLE
         _connectedName.value = null
+        _connectedAddress.value = null
         log(LinkLog.Direction.INFO, "已断开连接")
     }
 
@@ -309,30 +340,51 @@ class BleClient(
         deviceByAddress.clear()
         _connectionState.value = ConnectionState.IDLE
         _connectedName.value = null
+        _connectedAddress.value = null
         log(LinkLog.Direction.INFO, "链路已复位")
         _messages.tryEmit("链路已复位，可以重新扫描")
     }
 
     private fun closeGatt() {
+        setupJob?.cancel()
+        setupJob = null
         txPump?.cancel()
         txPump = null
+        pendingWrite?.complete(false)
         pendingWrite = null
+        pendingDescriptorWrite?.complete(false)
+        pendingDescriptorWrite = null
+        while (txQueue.tryReceive().isSuccess) {
+            // 排空上次连接残留的待发指令，避免重连后误发旧命令
+        }
         writeCharacteristic = null
         notifyCharacteristic = null
-        rxBuffer = ByteArray(0)
+        synchronized(rxLock) {
+            rxBuffer = ByteArray(0)
+        }
+        val current = gatt
+        gatt = null
         try {
-            gatt?.disconnect()
-            gatt?.close()
+            current?.disconnect()
+            current?.close()
         } catch (t: Throwable) {
             // 忽略关闭异常
         }
-        gatt = null
     }
 
     private fun scheduleReconnect() {
-        val address = connectedAddress ?: return
+        val address = connectedAddressValue ?: return
         if (!desiredConnection) {
             _connectionState.value = ConnectionState.IDLE
+            _connectedAddress.value = null
+            return
+        }
+        if (reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
+            desiredConnection = false
+            _connectionState.value = ConnectionState.FAILED
+            _connectedAddress.value = null
+            log(LinkLog.Direction.ERROR, "重连已达上限（$MAX_RECONNECT_ATTEMPTS 次），已停止自动重连")
+            _messages.tryEmit("重连已达上限，请确认滑轨已上电后重新扫描连接")
             return
         }
         reconnectJob?.cancel()
@@ -340,25 +392,33 @@ class BleClient(
         val backoff = (RECONNECT_BASE_MS shl (reconnectAttempt - 1).coerceAtMost(5))
             .coerceAtMost(RECONNECT_MAX_MS)
         _connectionState.value = ConnectionState.RECONNECTING
-        log(LinkLog.Direction.INFO, "${backoff / 1000} 秒后自动重连（第 $reconnectAttempt 次）")
+        log(LinkLog.Direction.INFO, "${backoff / 1000} 秒后自动重连（第 $reconnectAttempt/$MAX_RECONNECT_ATTEMPTS 次）")
         reconnectJob = scope.launch {
             delay(backoff)
-            if (desiredConnection && connectedAddress == address) connect(address)
+            if (desiredConnection && connectedAddressValue == address) connect(address)
         }
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
 
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+            if (g != gatt) return
             when (newState) {
                 BluetoothProfile.STATE_CONNECTED -> {
                     reconnectAttempt = 0
                     _connectionState.value = ConnectionState.DISCOVERING
                     log(LinkLog.Direction.INFO, "已连接，正在发现服务…")
-                    try {
+                    val started = try {
                         g.discoverServices()
                     } catch (t: Throwable) {
                         log(LinkLog.Direction.ERROR, "发现服务失败：${t.message}")
+                        false
+                    }
+                    if (!started) {
+                        desiredConnection = false
+                        closeGatt()
+                        _connectedAddress.value = null
+                        _connectionState.value = ConnectionState.FAILED
                     }
                 }
 
@@ -371,25 +431,43 @@ class BleClient(
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            if (g != gatt) return
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 log(LinkLog.Direction.ERROR, "服务发现失败（status=$status）")
+                desiredConnection = false
+                closeGatt()
+                _connectedAddress.value = null
                 _connectionState.value = ConnectionState.FAILED
                 return
             }
             if (!resolveCharacteristics(g)) {
                 log(LinkLog.Direction.ERROR, "未找到可写/可通知特征，可能不是 NTK-1 设备")
+                desiredConnection = false
+                closeGatt()
+                _connectedAddress.value = null
                 _connectionState.value = ConnectionState.FAILED
                 return
             }
-            notifyCharacteristic?.let { enableNotification(g, it) }
-            startTxPump()
+            // 先串行写 CCCD 等待通知就绪，再启动发送泵下发握手与全量查询
+            setupJob?.cancel()
+            setupJob = scope.launch(Dispatchers.IO) {
+                notifyCharacteristic?.let { enableNotificationAndAwait(g, it) }
+                if (g != gatt) return@launch
+                startTxPump()
+                txQueue.trySend(SliderCommand.HANDSHAKE.frame)
+                txQueue.trySend(SliderCommand.QUERY_ALL.frame)
+                _connectionState.value = ConnectionState.READY
+                log(LinkLog.Direction.INFO, "就绪，已请求全量状态")
+            }
+        }
 
-            // 与原版一致：握手 → 拉取全部状态。只发一次。
-            txQueue.trySend(SliderCommand.HANDSHAKE.frame)
-            txQueue.trySend(SliderCommand.QUERY_ALL.frame)
-
-            _connectionState.value = ConnectionState.READY
-            log(LinkLog.Direction.INFO, "就绪，已请求全量状态")
+        override fun onDescriptorWrite(
+            g: BluetoothGatt,
+            descriptor: BluetoothGattDescriptor,
+            status: Int,
+        ) {
+            if (g != gatt) return
+            pendingDescriptorWrite?.complete(status == BluetoothGatt.GATT_SUCCESS)
         }
 
         @Deprecated("Deprecated in API 33")
@@ -397,6 +475,7 @@ class BleClient(
             g: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
         ) {
+            if (g != gatt) return
             @Suppress("DEPRECATION")
             handleIncoming(characteristic.value ?: return)
         }
@@ -406,6 +485,7 @@ class BleClient(
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray,
         ) {
+            if (g != gatt) return
             handleIncoming(value)
         }
 
@@ -414,6 +494,7 @@ class BleClient(
             characteristic: BluetoothGattCharacteristic,
             status: Int,
         ) {
+            if (g != gatt) return
             pendingWrite?.complete(status == BluetoothGatt.GATT_SUCCESS)
         }
     }
@@ -468,40 +549,61 @@ class BleClient(
         return writeCharacteristic != null
     }
 
-    private fun enableNotification(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
-        try {
+    private suspend fun enableNotificationAndAwait(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
+        val cccdValue = if ((c.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0) {
+            BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        } else {
+            BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+        }
+        val deferred = CompletableDeferred<Boolean>()
+        pendingDescriptorWrite = deferred
+        val started = try {
             if (!g.setCharacteristicNotification(c, true)) {
                 log(LinkLog.Direction.ERROR, "开启通知失败")
-                return
-            }
-            val cccd = c.getDescriptor(CCCD_UUID) ?: return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                false
             } else {
-                @Suppress("DEPRECATION")
-                cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                @Suppress("DEPRECATION")
-                g.writeDescriptor(cccd)
+                val cccd = c.getDescriptor(CCCD_UUID) ?: return
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    g.writeDescriptor(cccd, cccdValue) == BluetoothStatusCodes.SUCCESS
+                } else {
+                    @Suppress("DEPRECATION")
+                    run {
+                        cccd.value = cccdValue
+                        g.writeDescriptor(cccd)
+                    }
+                }
             }
         } catch (t: Throwable) {
             log(LinkLog.Direction.ERROR, "开启通知异常：${t.message}")
+            false
+        }
+        try {
+            if (started) {
+                val ok = withTimeoutOrNull(DESCRIPTOR_TIMEOUT_MS) { deferred.await() } ?: false
+                if (!ok) log(LinkLog.Direction.ERROR, "CCCD 通知订阅未成功或超时，继续尝试握手")
+            }
+        } finally {
+            pendingDescriptorWrite = null
         }
     }
 
     // ---------------------------------------------------------------- 接收
 
     private fun handleIncoming(chunk: ByteArray) {
-        val merged = rxBuffer + chunk
-        val result = FrameCodec.extract(merged)
-        // 缓冲上限保护：异常设备持续推送垃圾数据时也不无限增长
-        rxBuffer = if (result.remainder.size > RX_BUFFER_LIMIT) {
-            log(LinkLog.Direction.ERROR, "接收缓冲溢出，已重置")
-            ByteArray(0)
-        } else {
-            result.remainder
+        val frames = synchronized(rxLock) {
+            val merged = rxBuffer + chunk
+            val result = FrameCodec.extract(merged)
+            // 缓冲上限保护：异常设备持续推送垃圾数据时也不无限增长
+            rxBuffer = if (result.remainder.size > RX_BUFFER_LIMIT) {
+                log(LinkLog.Direction.ERROR, "接收缓冲溢出，已重置")
+                ByteArray(0)
+            } else {
+                result.remainder
+            }
+            result.frames
         }
 
-        result.frames.forEach { frame ->
+        frames.forEach { frame ->
             log(LinkLog.Direction.RX, FrameCodec.hexCompact(frame))
             TelemetryParser.parse(frame)?.let { _telemetry.tryEmit(it) }
         }
@@ -539,18 +641,22 @@ class BleClient(
         c: BluetoothGattCharacteristic,
         value: ByteArray,
     ): Boolean {
+        val writeType = if ((c.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0) {
+            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        } else {
+            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        }
         val deferred = CompletableDeferred<Boolean>()
         pendingWrite = deferred
 
         val started = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                g.writeCharacteristic(c, value, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) ==
-                    BluetoothGatt.GATT_SUCCESS
+                g.writeCharacteristic(c, value, writeType) == BluetoothStatusCodes.SUCCESS
             } else {
                 @Suppress("DEPRECATION")
                 run {
                     c.value = value
-                    c.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                    c.writeType = writeType
                     g.writeCharacteristic(c)
                 }
             }
@@ -578,6 +684,10 @@ class BleClient(
         if (_connectionState.value != ConnectionState.READY) {
             log(LinkLog.Direction.ERROR, "未就绪，忽略指令 ${command.label}")
             return
+        }
+        if (command == SliderCommand.POWER_OFF) {
+            // 主动关机后不再后台自动重连
+            desiredConnection = false
         }
         txQueue.trySend(command.frame)
     }

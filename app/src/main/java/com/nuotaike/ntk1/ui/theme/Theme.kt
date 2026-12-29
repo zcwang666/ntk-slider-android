@@ -49,7 +49,11 @@ private val LightColors = lightColorScheme(
     onSurface = PaperTextPrimary,
     surfaceVariant = PaperSurfaceVariant,
     onSurfaceVariant = PaperTextSecondary,
+    surfaceContainer = PaperSurface,
+    surfaceContainerHigh = PaperSurfaceVariant,
+    surfaceContainerLow = PaperBg,
     outline = PaperOutline,
+    outlineVariant = PaperOutline,
     error = DangerRed,
     onError = Color.White,
 )

@@ -1,7 +1,10 @@
 package com.nuotaike.ntk1.ui
 
 import android.bluetooth.BluetoothAdapter
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -20,20 +24,26 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuotaike.ntk1.protocol.SliderMode
 import com.nuotaike.ntk1.ui.theme.NtkTheme
@@ -51,7 +61,11 @@ private fun Int.toScreen(): Screen = when (this) {
 
 @Composable
 fun AppRoot(viewModel: SliderViewModel, initialTab: Int = 0) {
-    var darkTheme by rememberSaveable { mutableStateOf(true) }
+    val context = LocalContext.current
+    val prefs = remember(context) {
+        context.getSharedPreferences("ntk_prefs", Context.MODE_PRIVATE)
+    }
+    var darkTheme by remember { mutableStateOf(prefs.getBoolean("dark_theme", true)) }
     var screenOrdinal by rememberSaveable { mutableIntStateOf(initialTab.toScreen().ordinal) }
     val screen = Screen.entries[screenOrdinal]
 
@@ -61,10 +75,38 @@ fun AppRoot(viewModel: SliderViewModel, initialTab: Int = 0) {
         val devices by viewModel.devices.collectAsStateWithLifecycle()
         val logs by viewModel.logs.collectAsStateWithLifecycle()
         val connectedName by viewModel.connectedName.collectAsStateWithLifecycle()
+        val connectedAddress by viewModel.connectedAddress.collectAsStateWithLifecycle()
         val runIntent by viewModel.runIntent.collectAsStateWithLifecycle()
         val fineTune by viewModel.fineTune.collectAsStateWithLifecycle()
         val timerDisplay by viewModel.displayTimer.collectAsStateWithLifecycle()
         val timerDraft by viewModel.timerDraft.collectAsStateWithLifecycle()
+
+        var bluetoothEnabled by remember { mutableStateOf(viewModel.isBluetoothEnabled()) }
+        var hasPermissions by remember { mutableStateOf(viewModel.hasPermissions()) }
+
+        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+            bluetoothEnabled = viewModel.isBluetoothEnabled()
+            hasPermissions = viewModel.hasPermissions()
+        }
+
+        DisposableEffect(context) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    if (intent?.action == BluetoothAdapter.ACTION_STATE_CHANGED) {
+                        bluetoothEnabled = viewModel.isBluetoothEnabled()
+                    }
+                }
+            }
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            onDispose {
+                runCatching { context.unregisterReceiver(receiver) }
+            }
+        }
 
         val snackbarHostState = remember { SnackbarHostState() }
         val scope = rememberCoroutineScope()
@@ -74,6 +116,8 @@ fun AppRoot(viewModel: SliderViewModel, initialTab: Int = 0) {
         val permissionLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions(),
         ) { result ->
+            hasPermissions = viewModel.hasPermissions()
+            bluetoothEnabled = viewModel.isBluetoothEnabled()
             val action = pendingAction
             pendingAction = null
             if (result.values.all { it }) {
@@ -86,6 +130,7 @@ fun AppRoot(viewModel: SliderViewModel, initialTab: Int = 0) {
         val bluetoothEnableLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.StartActivityForResult(),
         ) { result ->
+            bluetoothEnabled = viewModel.isBluetoothEnabled()
             if (result.resultCode == android.app.Activity.RESULT_OK) {
                 scope.launch { snackbarHostState.showSnackbar("蓝牙已开启，可以扫描了") }
             } else {
@@ -116,8 +161,20 @@ fun AppRoot(viewModel: SliderViewModel, initialTab: Int = 0) {
             }
         }
 
-        // 系统返回键：不在首页时回到首页；已在首页则交回系统（退出 App）
+        // 响应滑轨上报 F5=1：主动跳转至设置页
+        LaunchedEffect(viewModel) {
+            viewModel.openSetupRequests.collect {
+                if (screenOrdinal != Screen.Params.ordinal) {
+                    screenOrdinal = Screen.Params.ordinal
+                }
+            }
+        }
+
+        // 系统返回键：不在首页时回到首页；从设置页返回时通知固件退出设置态
         BackHandler(enabled = screen != Screen.Remote) {
+            if (screen == Screen.Params && connection.isUsable) {
+                viewModel.exitSetupMode()
+            }
             screenOrdinal = Screen.Remote.ordinal
         }
 
@@ -161,7 +218,11 @@ fun AppRoot(viewModel: SliderViewModel, initialTab: Int = 0) {
                         onToggleFineTune = viewModel::toggleFineTune,
                         onPressDirection = viewModel::pressDirection,
                         onReleaseDirection = viewModel::releaseDirection,
-                        onOpenSettings = { screenOrdinal = Screen.Params.ordinal },
+                        onMarkFineTunePoint = viewModel::markFineTunePoint,
+                        onOpenSettings = {
+                            if (connection.isUsable) viewModel.enterSetupMode()
+                            screenOrdinal = Screen.Params.ordinal
+                        },
                         onOpenDevice = { screenOrdinal = Screen.Device.ordinal },
                     )
 
@@ -169,20 +230,28 @@ fun AppRoot(viewModel: SliderViewModel, initialTab: Int = 0) {
                         state = state,
                         connection = connection,
                         onCommand = viewModel::send,
-                        onBack = { screenOrdinal = Screen.Remote.ordinal },
+                        onBack = {
+                            if (connection.isUsable) viewModel.exitSetupMode()
+                            screenOrdinal = Screen.Remote.ordinal
+                        },
                     )
 
                     Screen.Device -> DeviceScreen(
                         connection = connection,
                         connectedName = connectedName,
+                        connectedAddress = connectedAddress,
                         state = state,
                         devices = devices,
                         logs = logs,
                         bluetoothSupported = viewModel.isBluetoothSupported(),
-                        bluetoothEnabled = viewModel.isBluetoothEnabled(),
-                        hasPermissions = viewModel.hasPermissions(),
+                        bluetoothEnabled = bluetoothEnabled,
+                        hasPermissions = hasPermissions,
                         darkTheme = darkTheme,
-                        onToggleTheme = { darkTheme = !darkTheme },
+                        onToggleTheme = {
+                            val next = !darkTheme
+                            darkTheme = next
+                            prefs.edit().putBoolean("dark_theme", next).apply()
+                        },
                         onRequestPermissions = {
                             permissionLauncher.launch(viewModel.requiredPermissions())
                         },
@@ -218,10 +287,12 @@ private fun ModeBanner(
     enabled: Boolean,
     onSelect: (SliderMode) -> Unit,
 ) {
+    val currentOnSelect by rememberUpdatedState(onSelect)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceContainer)
+            .navigationBarsPadding()
             .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -240,7 +311,7 @@ private fun ModeBanner(
                         },
                     )
                     .pointerInput(enabled, mode) {
-                        if (enabled) detectTapGestures(onTap = { onSelect(mode) })
+                        if (enabled) detectTapGestures(onTap = { currentOnSelect(mode) })
                     }
                     .padding(vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,

@@ -13,6 +13,7 @@ import com.nuotaike.ntk1.domain.PhotoTargetPlanner
 import com.nuotaike.ntk1.domain.SliderRepository
 import com.nuotaike.ntk1.domain.TimerPlanner
 import com.nuotaike.ntk1.protocol.SliderCommand
+import com.nuotaike.ntk1.protocol.SliderMode
 import com.nuotaike.ntk1.protocol.SliderState
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,6 +54,8 @@ class SliderViewModel(
     val devices: StateFlow<List<DiscoveredDevice>> = repository.ble.devices
     val logs: StateFlow<List<LinkLog>> = repository.ble.logs
     val connectedName: StateFlow<String?> = repository.ble.connectedName
+    val connectedAddress: StateFlow<String?> = repository.ble.connectedAddress
+    val openSetupRequests = repository.openSetupRequests
 
     /** 本层自己产生的提示（预览定时回执等）。 */
     private val _localMessages = MutableSharedFlow<String>(extraBufferCapacity = 4)
@@ -73,8 +76,11 @@ class SliderViewModel(
      * 界面状态以**设备回报的 F2** 为准——本地只先做一次乐观切换，收到上报后立即对齐，
      * 避免出现"App 显示已关闭、设备其实还开着"的不同步。
      */
-    private val _fineTune = MutableStateFlow(false)
+    private val _fineTune = MutableStateFlow(repository.state.value.setupLocked)
     val fineTune: StateFlow<Boolean> = _fineTune.asStateFlow()
+
+    /** 是否已通过 E6B9 进入固件设置态（设置态与定时开启态均会实时回传 C4/C6）。 */
+    private val _setupModeActive = MutableStateFlow(false)
 
     init {
         // 只在设备真的上报 F2 时才覆盖，避免设备不上报该字段时把开关锁死
@@ -82,6 +88,36 @@ class SliderViewModel(
             repository.ble.telemetry
                 .mapNotNull { it.setupLocked }
                 .collect { _fineTune.value = it }
+        }
+        // 设备上报运行状态（F1）时同步本地意图，防止滑轨自动停下后界面仍卡在"停止"
+        viewModelScope.launch {
+            repository.ble.telemetry
+                .mapNotNull { it.playing }
+                .collect { _runIntent.value = it }
+        }
+        // 处于设置态或定时器已开启时，收到设备定时值立即清掉草稿、以设备为准
+        viewModelScope.launch {
+            repository.ble.telemetry.collect { update ->
+                if ((_setupModeActive.value || state.value.timerOn) &&
+                    (update.timerHours != null || update.remainingMinutes != null || update.remainingSeconds != null)
+                ) {
+                    _timerDraft.value = null
+                }
+            }
+        }
+        // 断开或重连期间统一清空本地乐观状态与草稿
+        viewModelScope.launch {
+            repository.ble.connectionState.collect { conn ->
+                if (conn == ConnectionState.IDLE ||
+                    conn == ConnectionState.FAILED ||
+                    conn == ConnectionState.RECONNECTING
+                ) {
+                    _runIntent.value = false
+                    _fineTune.value = false
+                    _timerDraft.value = null
+                    _setupModeActive.value = false
+                }
+            }
         }
     }
 
@@ -147,48 +183,47 @@ class SliderViewModel(
     /** 设备当前上报的定时值。 */
     private fun deviceTimer(): TimerDraft {
         val s = state.value
-        return TimerDraft(s.timerHours ?: 0, s.timerMinutes ?: 0, s.timerSeconds ?: 0)
+        return TimerDraft(s.timerHours, s.timerMinutes, s.timerSeconds)
     }
 
     /** 文本框要显示的值：优先显示用户刚调的，否则显示设备的。 */
     val displayTimer: StateFlow<TimerDraft> = combine(state, _timerDraft) { st, draft ->
-        draft ?: TimerDraft(st.timerHours ?: 0, st.timerMinutes ?: 0, st.timerSeconds ?: 0)
+        draft ?: TimerDraft(st.timerHours, st.timerMinutes, st.timerSeconds)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, TimerDraft(0, 0, 0))
 
     /**
      * 逐格 ±。
      *
-     * 按总秒数加减后重新分解，所以 59 秒再 +1 会自然进位成 1 分 0 秒
-     * （闹钟该有的行为）。下发的指令是**从上一档到新档的增量**，
-     * 不是从设备当前值算的——否则连按两次会重复发送。
+     * 直接向设备下发单条 ± 指令（不再狂发 59 条进位清零串干扰固件寄存器）。
+     * 在非设置态且定时器关闭时做本地独立单位预览；进入设置页或开启定时后以设备上报为准。
      */
     fun nudgeTimer(unit: TimerUnit, up: Boolean) {
-        val base = _timerDraft.value ?: deviceTimer()
-        val step = when (unit) {
-            TimerUnit.HOUR -> 3600
-            TimerUnit.MINUTE -> 60
-            TimerUnit.SECOND -> 1
+        val cmd = when (unit) {
+            TimerUnit.HOUR -> if (up) SliderCommand.TIMER_PRESET_A3 else SliderCommand.TIMER_PRESET_B3
+            TimerUnit.MINUTE -> if (up) SliderCommand.TIMER_PRESET_A2 else SliderCommand.TIMER_PRESET_B2
+            TimerUnit.SECOND -> if (up) SliderCommand.TIMER_PRESET_A1 else SliderCommand.TIMER_PRESET_B1
         }
-        val total = base.toSeconds() + if (up) step else -step
-        val next = TimerDraft.fromSeconds(total) ?: return
+        repository.send(cmd)
 
-        val commands = TimerPlanner.plan(
-            fromHours = base.hours, toHours = next.hours,
-            fromMinutes = base.minutes, toMinutes = next.minutes,
-            fromSeconds = base.seconds, toSeconds = next.seconds,
-        )
-        _timerDraft.value = next
-        if (commands.isNotEmpty()) repository.sendAll(commands)
+        if (!state.value.timerOn && !_setupModeActive.value) {
+            val base = _timerDraft.value ?: deviceTimer()
+            val delta = if (up) 1 else -1
+            _timerDraft.value = when (unit) {
+                TimerUnit.HOUR -> base.copy(hours = (base.hours + delta).coerceIn(0, TimerPlanner.MAX_HOURS))
+                TimerUnit.MINUTE -> base.copy(minutes = (base.minutes + delta).coerceIn(0, TimerPlanner.MAX_MINUTES))
+                TimerUnit.SECOND -> base.copy(seconds = (base.seconds + delta).coerceIn(0, TimerPlanner.MAX_SECONDS))
+            }
+        }
     }
 
-    /** 直接输入一个时/分/秒：记入草稿，并按差值补齐指令。 */
+    /** 直接输入一个时/分/秒：以当前显示值（草稿优先）为基准算差值补齐指令。 */
     fun setTimer(hours: Int, minutes: Int, seconds: Int) {
         val target = TimerDraft(
             hours = hours.coerceIn(0, TimerPlanner.MAX_HOURS),
             minutes = minutes.coerceIn(0, TimerPlanner.MAX_MINUTES),
             seconds = seconds.coerceIn(0, TimerPlanner.MAX_SECONDS),
         )
-        val current = deviceTimer()
+        val current = _timerDraft.value ?: deviceTimer()
         val commands = TimerPlanner.plan(
             fromHours = current.hours, toHours = target.hours,
             fromMinutes = current.minutes, toMinutes = target.minutes,
@@ -196,6 +231,16 @@ class SliderViewModel(
         )
         _timerDraft.value = target
         if (commands.isNotEmpty()) repository.sendAll(commands)
+    }
+
+    fun enterSetupMode() {
+        _setupModeActive.value = true
+        repository.enterSetupMode()
+    }
+
+    fun exitSetupMode() {
+        _setupModeActive.value = false
+        repository.exitSetupMode()
     }
 
     /**
@@ -261,6 +306,12 @@ class SliderViewModel(
         repository.send(SliderCommand.MOVE_RIGHT_RELEASE)
     }
 
+    /** 标定模式下记录端点/切换打点（原官方 setup_0 短按 D9B6）。 */
+    fun markFineTunePoint() = repository.send(SliderCommand.FINE_TUNE_MARK)
+
+    /** 中点/限位校准开关（原官方 ←M→ 22BA）。 */
+    fun toggleHomeCalibrate() = repository.send(SliderCommand.HOME_CALIBRATE)
+
     // ---------------------------------------------------------------- 指令
 
     fun send(command: SliderCommand) = repository.send(command)
@@ -268,6 +319,16 @@ class SliderViewModel(
     fun sendAll(commands: List<SliderCommand>) = repository.sendAll(commands)
 
     fun startRun() {
+        val current = state.value
+        if (current.mode == SliderMode.ANIMATION) {
+            // 与官方 star() 一致：定格动画模式下播放键实际触发单次快门
+            repository.send(SliderCommand.SHUTTER)
+            return
+        }
+        if (current.setupLocked || current.setupActive) {
+            _localMessages.tryEmit("请先退出标定/校准模式再启动")
+            return
+        }
         _runIntent.value = true
         repository.send(SliderCommand.START)
     }

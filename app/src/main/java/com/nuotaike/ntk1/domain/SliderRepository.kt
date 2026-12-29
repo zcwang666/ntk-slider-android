@@ -47,7 +47,10 @@ class SliderRepository(
             ble.connectionState.collect { connection ->
                 when (connection) {
                     ConnectionState.READY -> _messages.tryEmit("已连接 ${ble.connectedName.value ?: ""}")
-                    ConnectionState.IDLE, ConnectionState.FAILED -> _state.value = SliderState.EMPTY
+                    ConnectionState.IDLE,
+                    ConnectionState.FAILED,
+                    ConnectionState.RECONNECTING,
+                    -> _state.value = SliderState.EMPTY
                     else -> Unit
                 }
             }
@@ -62,4 +65,13 @@ class SliderRepository(
     fun sendRaw(frame: ByteArray) = ble.sendRaw(frame)
 
     fun requestFullSync() = ble.requestFullSync()
+
+    /** 通知固件进入设置态（E6B9），以便设置页实时接收 C4/C6 等参数回传。 */
+    fun enterSetupMode() = ble.send(SliderCommand.GO_SETUP)
+
+    /** 退出设置态回主界面（对齐官方 index.onShow：握手 + 全量查询）。 */
+    fun exitSetupMode() {
+        ble.send(SliderCommand.HANDSHAKE)
+        ble.send(SliderCommand.QUERY_ALL)
+    }
 }

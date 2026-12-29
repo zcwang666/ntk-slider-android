@@ -18,12 +18,6 @@ object PhotoTargetPlanner {
     /** 单次下发命令数的上限，避免一个误输入打出一长串指令。 */
     const val MAX_COMMANDS = 80
 
-    data class Step(
-        val command: SliderCommand,
-        val times: Int,
-        val deltaEach: Int,
-    )
-
     /**
      * 计算从 [from] 到 [to] 需要下发的指令序列（按执行顺序）。
      *

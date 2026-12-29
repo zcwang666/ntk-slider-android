@@ -26,10 +26,12 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -93,6 +95,7 @@ fun RemoteScreen(
     onOpenSettings: () -> Unit,
     onOpenDevice: () -> Unit,
     modifier: Modifier = Modifier,
+    onMarkFineTunePoint: () -> Unit = {},
 ) {
     val enabled = connection.isUsable
     val running = state.playing || runIntent
@@ -128,6 +131,7 @@ fun RemoteScreen(
             onToggleFineTune = onToggleFineTune,
             onPressDirection = onPressDirection,
             onReleaseDirection = onReleaseDirection,
+            onMarkFineTunePoint = onMarkFineTunePoint,
             onNudgeSpeed = onNudgeSpeed,
             onCommand = onCommand,
         )
@@ -139,7 +143,6 @@ fun RemoteScreen(
                 enabled = enabled,
                 timerDisplay = timerDisplay,
                 timerDraftActive = timerDraftActive,
-                onCommand = onCommand,
                 onSetTimer = onSetTimer,
                 onNudgeTimer = onNudgeTimer,
                 onToggleTimer = onToggleTimer,
@@ -295,6 +298,18 @@ private fun PositionCard(state: SliderState) {
             )
         }
 
+        if (fineTune) {
+            Spacer(Modifier.height(10.dp))
+            ActionTile(
+                text = "记录端点",
+                onClick = onMarkFineTunePoint,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = enabled,
+                accent = WarningAmber,
+                height = 44.dp,
+            )
+        }
+
         Spacer(Modifier.height(14.dp))
 
         Row(
@@ -344,6 +359,7 @@ private fun TransportControls(
     onToggleFineTune: () -> Unit,
     onPressDirection: (Boolean) -> Unit,
     onReleaseDirection: (Boolean) -> Unit,
+    onMarkFineTunePoint: () -> Unit,
     onNudgeSpeed: (Boolean) -> Unit,
     onCommand: (SliderCommand) -> Unit,
 ) {
@@ -383,6 +399,18 @@ private fun TransportControls(
                 selected = fineTune,
                 accent = WarningAmber,
                 height = 46.dp,
+            )
+        }
+
+        if (fineTune) {
+            Spacer(Modifier.height(10.dp))
+            ActionTile(
+                text = "记录端点",
+                onClick = onMarkFineTunePoint,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = enabled,
+                accent = WarningAmber,
+                height = 44.dp,
             )
         }
 
@@ -530,10 +558,11 @@ private fun DirectionPad(
         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
     }
 
+    val currentOnPress by rememberUpdatedState(onPress)
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         if (fineTune) {
             PressReleaseButton(
-                onPress = { onPress(left) },
+                onPress = { currentOnPress(left) },
                 onRelease = { onRelease(left) },
                 enabled = enabled,
                 modifier = Modifier.size(width = 76.dp, height = 76.dp),
@@ -541,10 +570,22 @@ private fun DirectionPad(
                 Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(38.dp))
             }
         } else {
-            HoldRepeatButton(
-                onFire = { onPress(left) },
-                enabled = enabled,
-                modifier = Modifier.size(width = 76.dp, height = 76.dp),
+            // 与官方一致：普通模式下左右键为单次点击切换 A←B / A→B 方向
+            Box(
+                modifier = Modifier
+                    .size(width = 76.dp, height = 76.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(
+                        if (enabled) {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.4f)
+                        },
+                    )
+                    .pointerInput(enabled, left) {
+                        if (enabled) detectTapGestures(onTap = { currentOnPress(left) })
+                    },
+                contentAlignment = Alignment.Center,
             ) {
                 Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(38.dp))
             }
@@ -567,7 +608,6 @@ private fun TimerCard(
     enabled: Boolean,
     timerDisplay: TimerDraft,
     timerDraftActive: Boolean,
-    onCommand: (SliderCommand) -> Unit,
     onSetTimer: (Int, Int, Int) -> Unit,
     onNudgeTimer: (TimerUnit, Boolean) -> Unit,
     onToggleTimer: () -> Unit,
@@ -579,6 +619,18 @@ private fun TimerCard(
 
     SectionCard(title = "定时器", subtitle = "TIMER") {
         RepeatToggle(state = state, enabled = enabled, onToggleRepeat = onToggleRepeat)
+
+        if (fineTune) {
+            Spacer(Modifier.height(10.dp))
+            ActionTile(
+                text = "记录端点",
+                onClick = onMarkFineTunePoint,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = enabled,
+                accent = WarningAmber,
+                height = 44.dp,
+            )
+        }
 
         Spacer(Modifier.height(14.dp))
 
@@ -638,10 +690,9 @@ private fun TimerCard(
         Spacer(Modifier.height(8.dp))
         Text(
             text = if (timerDraftActive) {
-                "上方是你调的值。设备只在定时器开启后才回传真实时长，" +
-                    "点「开启定时器」即自动对齐为设备实际值。"
+                "上方是你调的预览值。进「设置 → 运动参数」或点「开启定时器」后自动对齐为设备实际值。"
             } else {
-                "上＋下−逐格调整，中间数字可直接输入（60 秒自动进位）。"
+                "上＋下−逐格直发设备，中间数字可直接输入；进「设置 → 运动参数」或开启定时器后可实时回显设备值。"
             },
             style = MaterialTheme.typography.labelSmall,
             color = if (timerDraftActive) {
@@ -782,6 +833,7 @@ private fun PhotoCard(
     var editing by remember { mutableStateOf(false) }
     var text by remember { mutableStateOf(shownValue) }
     var presetsExpanded by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
 
     LaunchedEffect(shownValue, editing, shooting) {
         if (!editing) text = shownValue
@@ -893,12 +945,31 @@ private fun PhotoCard(
         Spacer(Modifier.height(10.dp))
         ActionTile(
             text = "相片清零",
-            onClick = { onCommand(SliderCommand.PHOTO_CLEAR) },
+            onClick = { confirmClear = true },
             modifier = Modifier.fillMaxWidth(),
             enabled = enabled,
             accent = WarningAmber,
             height = 48.dp,
         )
+
+        if (confirmClear) {
+            AlertDialog(
+                onDismissRequest = { confirmClear = false },
+                title = { Text("确认相片清零？") },
+                text = { Text("将向滑轨发送清零指令（AAB6），重置已拍张数计数。") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            confirmClear = false
+                            onCommand(SliderCommand.PHOTO_CLEAR)
+                        },
+                    ) { Text("清零", color = WarningAmber) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmClear = false }) { Text("取消") }
+                },
+            )
+        }
 
         // 真机实测：设备对目标张数有硬下限（本机 20 张），
         // 低于它时指令照发但设备不执行，这里明确告诉用户，避免以为是 App 卡住。
@@ -1034,32 +1105,6 @@ private fun PresetRow(
 }
 
 // ---------------------------------------------------------------- 矢量图形
-
-/** 闹钟图标（对应官方小程序首页那个 time.png）。 */
-@Composable
-private fun AlarmGlyph(tint: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier.size(26.dp)) {
-        val r = size.minDimension * 0.42f
-        val c = Offset(size.width / 2f, size.height / 2f + size.height * 0.06f)
-        drawCircle(color = tint, radius = r, center = c, style = Stroke(width = size.width * 0.09f))
-        // 时针 / 分针
-        drawLine(tint, c, Offset(c.x, c.y - r * 0.55f), strokeWidth = size.width * 0.09f)
-        drawLine(tint, c, Offset(c.x + r * 0.45f, c.y + r * 0.15f), strokeWidth = size.width * 0.09f)
-        // 两侧的铃铛
-        drawLine(
-            tint,
-            Offset(c.x - r * 0.95f, c.y - r * 0.95f),
-            Offset(c.x - r * 1.35f, c.y - r * 1.35f),
-            strokeWidth = size.width * 0.11f,
-        )
-        drawLine(
-            tint,
-            Offset(c.x + r * 0.95f, c.y - r * 0.95f),
-            Offset(c.x + r * 1.35f, c.y - r * 1.35f),
-            strokeWidth = size.width * 0.11f,
-        )
-    }
-}
 
 @Composable
 private fun PlayGlyph() {

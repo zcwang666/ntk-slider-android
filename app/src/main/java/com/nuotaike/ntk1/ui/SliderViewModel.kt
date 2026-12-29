@@ -82,6 +82,13 @@ class SliderViewModel(
     /** 是否已通过 E6B9 进入固件设置态（设置态与定时开启态均会实时回传 C4/C6）。 */
     private val _setupModeActive = MutableStateFlow(false)
 
+    /**
+     * 用户调出来的定时值（本地草稿）。
+     * 必须声明在 init 之前，避免 connectionState 首次同步发射时触发 NPE。
+     */
+    private val _timerDraft = MutableStateFlow<TimerDraft?>(null)
+    val timerDraft: StateFlow<TimerDraft?> = _timerDraft.asStateFlow()
+
     init {
         // 只在设备真的上报 F2 时才覆盖，避免设备不上报该字段时把开关锁死
         viewModelScope.launch {
@@ -168,17 +175,6 @@ class SliderViewModel(
     }
 
     // ---------------------------------------------------------------- 定时器时长
-
-    /**
-     * 用户调出来的定时值（本地草稿）。
-     *
-     * 真机实测：**定时器停止时，设备不会把 ± 调出来的值上报回来**（C4/C6 保持旧值），
-     * 所以如果文本框只跟着遥测走，用户按 ± 会看到"数字不动"。
-     * 这里让 App 自己记住用户调的时/分/秒，立刻回显；
-     * 点「预览定时」则丢弃草稿、向设备查一次真实值。
-     */
-    private val _timerDraft = MutableStateFlow<TimerDraft?>(null)
-    val timerDraft: StateFlow<TimerDraft?> = _timerDraft.asStateFlow()
 
     /** 设备当前上报的定时值。 */
     private fun deviceTimer(): TimerDraft {
